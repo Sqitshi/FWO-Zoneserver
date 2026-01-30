@@ -468,75 +468,84 @@ void ProcessClientConnections() {
             unsigned int pkt_charid = *((unsigned int*)(buffer + 8));
             print_msg("  -> Sync Request for CharID="); print_int(pkt_charid); print_msg("\n");
 
-            // Basierend auf strace vom Original:
-            // Paket 1: 15 02 03 01 0D 08 00 07 10 ... (212 Bytes)
-            // Das Original sendet mit Flags=0x03 und SData=0x01
-
-            // Sende Antwort im Original-Format
-            unsigned char resp1[220];
-            memset(resp1, 0, 220);
-            resp1[0] = 0x15;  // MsgID
-            resp1[1] = uid;   // UID (gleich wie Request)
-            resp1[2] = 0x03;  // Flags = 0x03 (wie Original)
-            resp1[3] = 0x01;  // SData = 0x01 (wie Original)
-            resp1[4] = 0x0D;
-            resp1[5] = 0x08;
-            resp1[6] = 0x00;
-            resp1[7] = 0x07;
-            resp1[8] = 0x10;
-            resp1[9] = (pkt_charid >> 0) & 0xFF;
-            resp1[10] = (pkt_charid >> 8) & 0xFF;
-            resp1[11] = (pkt_charid >> 16) & 0xFF;
-            resp1[12] = (pkt_charid >> 24) & 0xFF;
-            sendto(g_game_sock, resp1, 212, 0, (struct sockaddr*)&from_addr, sizeof(struct sockaddr_in));
-            print_msg("  -> Sync Response 1 sent (212 bytes)\n");
-
-            // Paket 2: 15 03 07 00 ... (127 Bytes)
-            unsigned char resp2[130];
-            memset(resp2, 0, 130);
-            resp2[0] = 0x15;
-            resp2[1] = uid + 1;
-            resp2[2] = 0x07;
-            resp2[3] = 0x00;
-            resp2[4] = 0x02;
-            resp2[5] = 0x00;
-            resp2[6] = 0x05;
-            resp2[7] = 0x60;
-            sendto(g_game_sock, resp2, 127, 0, (struct sockaddr*)&from_addr, sizeof(struct sockaddr_in));
-            print_msg("  -> Sync Response 2 sent (127 bytes)\n");
-
-            // Paket 3: 15 04 07 00 7C 00 13 D0 ... (132 Bytes)
-            unsigned char resp3[140];
-            memset(resp3, 0, 140);
-            resp3[0] = 0x15;
-            resp3[1] = uid + 2;
-            resp3[2] = 0x07;
-            resp3[3] = 0x00;
-            resp3[4] = 0x7C;
-            resp3[5] = 0x00;
-            resp3[6] = 0x13;
-            resp3[7] = 0xD0;
-            resp3[8] = (pkt_charid >> 0) & 0xFF;
-            resp3[9] = (pkt_charid >> 8) & 0xFF;
-            resp3[10] = (pkt_charid >> 16) & 0xFF;
-            resp3[11] = (pkt_charid >> 24) & 0xFF;
-            sendto(g_game_sock, resp3, 132, 0, (struct sockaddr*)&from_addr, sizeof(struct sockaddr_in));
-            print_msg("  -> Sync Response 3 sent (132 bytes, 0xD013)\n");
-
-            // Paket 4: 15 00 01 00 24 00 0E D0 ... (300 Bytes)
-            unsigned char resp4[310];
-            memset(resp4, 0, 310);
-            resp4[0] = 0x15;
-            resp4[1] = 0x00;
-            resp4[2] = 0x01;
-            resp4[3] = 0x00;
-            resp4[4] = 0x24;
-            resp4[5] = 0x00;
-            resp4[6] = 0x0E;
-            resp4[7] = 0xD0;
-            sendto(g_game_sock, resp4, 300, 0, (struct sockaddr*)&from_addr, sizeof(struct sockaddr_in));
-            print_msg("  -> Sync Response 4 sent (300 bytes, 0xD00E)\n");
+            // Markiere dass wir Sync-Pakete senden sollen
+            g_Connections[i].active = 2;  // 2 = syncing
         }
+    }
+}
+
+// Sende 0x14 Position-Update Pakete (wie das Original)
+static unsigned int g_packet_counter = 0;
+
+void SendPositionUpdates() {
+    if (g_game_sock < 0 || g_ConnectionCount == 0) return;
+
+    for (int i = 0; i < g_ConnectionCount; i++) {
+        if (g_Connections[i].active < 1) continue;
+
+        // Baue 0x14 Paket im Original-Format (198 Bytes)
+        // Format aus tcpdump:
+        // 14 00 01 00 02 03 00 00 00 00 00 00 00 00
+        // 14 00 20 40 [counter:4] [x:4] [y:4] [z:4] [facing:2] [flags:2]
+        // [NPC data: 8x 20 bytes each]
+
+        unsigned char pkt[200];
+        memset(pkt, 0, 200);
+
+        // Header
+        pkt[0] = 0x14;  // MsgID
+        pkt[1] = 0x00;  // UID
+        pkt[2] = 0x01;  // Flags
+        pkt[3] = 0x00;  // SData
+        pkt[4] = 0x02;  // ?
+        pkt[5] = 0x03;  // ?
+        // Bytes 6-13 = 0
+
+        // Sub-Header
+        pkt[14] = 0x14;  // Sub-MsgID
+        pkt[15] = 0x00;
+        pkt[16] = 0x20;  // ?
+        pkt[17] = 0x40;  // ?
+
+        // Counter (incrementing)
+        g_packet_counter++;
+        pkt[18] = (g_packet_counter >> 0) & 0xFF;
+        pkt[19] = (g_packet_counter >> 8) & 0xFF;
+        pkt[20] = 0x00;
+        pkt[21] = 0x00;
+
+        // Position aus Datenbank: x=-9358.89, y=237.65, z=17831.71
+        // Als float: 0xC6120ECA, 0x436DD8F0, 0x468B4C92
+        // Aber das Original zeigt: 0e ca 12 c6, f0 d8 65 43, 92 fc 89 46
+        float pos_x = -9358.89f;
+        float pos_y = 237.65f;
+        float pos_z = 17831.71f;
+        memcpy(&pkt[22], &pos_x, 4);
+        memcpy(&pkt[26], &pos_y, 4);
+        memcpy(&pkt[30], &pos_z, 4);
+
+        // Facing + Flags (aus Original: 66 00 c6 f7)
+        pkt[34] = 0x66;
+        pkt[35] = 0x00;
+        pkt[36] = 0xc6;
+        pkt[37] = 0xf7;
+
+        // NPC Data (8 NPCs, je 20 Bytes) - kopiere aus Original
+        // NPC 1: 10 00 21 40 88 2c 00 10 a6 fd 6c 00 36 09 3a 00 00 d2 d5 a7
+        unsigned char npc_data[] = {
+            0x10, 0x00, 0x21, 0x40, 0x88, 0x2c, 0x00, 0x10, 0xa6, 0xfd, 0x6c, 0x00, 0x36, 0x09, 0x3a, 0x00, 0x00, 0xd2, 0xd5, 0xa7,
+            0x10, 0x00, 0x21, 0x40, 0x8d, 0x2c, 0x00, 0x10, 0xca, 0x06, 0x4d, 0x00, 0x87, 0x08, 0xa8, 0x00, 0x00, 0xd2, 0xd5, 0xa7,
+            0x10, 0x00, 0x21, 0x40, 0x89, 0x2c, 0x00, 0x10, 0xac, 0xfa, 0xf1, 0xff, 0xc3, 0x06, 0x5f, 0x00, 0x00, 0xd2, 0xd5, 0xa7,
+            0x10, 0x00, 0x21, 0x40, 0x8e, 0x2c, 0x00, 0x10, 0x67, 0x04, 0x41, 0x00, 0x27, 0x06, 0x01, 0x00, 0x00, 0xd2, 0xd5, 0xa7,
+            0x10, 0x00, 0x21, 0x40, 0x8a, 0x2c, 0x00, 0x10, 0x8d, 0xff, 0x29, 0x00, 0x56, 0x03, 0x69, 0x00, 0x00, 0xd2, 0xd5, 0xa7,
+            0x10, 0x00, 0x21, 0x40, 0x8b, 0x2c, 0x00, 0x10, 0xd6, 0xfc, 0x32, 0x00, 0x72, 0x03, 0x57, 0x00, 0x00, 0xd2, 0xd5, 0xa7,
+            0x10, 0x00, 0x21, 0x40, 0x8f, 0x2c, 0x00, 0x10, 0xc1, 0x02, 0x1f, 0x00, 0x74, 0x02, 0x6b, 0x00, 0x00, 0xd2, 0xd5, 0xa7,
+            0x10, 0x00, 0x21, 0x40, 0x8c, 0x2c, 0x00, 0x10, 0x0f, 0x01, 0x18, 0x00, 0x3b, 0x02, 0x06, 0x00, 0x00, 0xd2, 0xd5, 0xa7
+        };
+        memcpy(&pkt[38], npc_data, 160);
+
+        sendto(g_game_sock, pkt, 198, 0,
+               (struct sockaddr*)&g_Connections[i].addr, sizeof(struct sockaddr_in));
     }
 }
 
@@ -665,6 +674,9 @@ int CProcMgr_Process(CProcMgr *self) {
         
         // Verarbeite Client-Connections bei JEDEM Durchlauf (nicht nur bei select > 0)
         ProcessClientConnections();
+
+        // Sende Position-Updates alle 500ms (wie das Original)
+        SendPositionUpdates();
         
         if (sel_result > 0) {
             if (self->ipipe_fd >= 0 && FD_ISSET(self->ipipe_fd, &readfds)) {
